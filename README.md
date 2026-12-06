@@ -44,6 +44,12 @@ The first run only builds a baseline and sends "Monitor started".
 | `CLUSTER_MIN_USD` | 3000 | Combined stake across the cluster |
 | `LARGE_BET_USD` | 10000 | Single-wallet stake that triggers a large-bet alert |
 | `MAX_PRICE` | 0.95 | Ignore picks bought above this average price |
+| `MIN_FILL_PRICE` | 0.25 | Buys priced below this (longshots) are not counted toward any alert |
+| `MAX_FILL_PRICE` | 0.85 | Buys priced above this (heavy favourites) are not counted toward any alert |
+
+Buys outside the `MIN_FILL_PRICE`-`MAX_FILL_PRICE` band are still remembered for one thing: a wallet
+that buys one side inside the band and the other side outside it is still recognised as holding
+both sides of the market (a hedger or market maker), so it is still skipped.
 
 ## Known limits (read before trusting it)
 

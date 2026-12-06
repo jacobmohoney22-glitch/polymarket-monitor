@@ -44,19 +44,20 @@ def run_once(cfg: Config, client, notifier, now: datetime | None = None,
         except requests.RequestException:
             summary["fetch_errors"] += 1
             continue                      # cursor not advanced -> retried next run
-        summary["new_fills"] += state.add_fills(fills)
+        summary["new_fills"] += state.add_fills(fills, cfg.min_fill_price, cfg.max_fill_price)
         if getattr(client, "last_truncated", False):
             summary["truncated_wallets"] += 1
         state.cursors[wallet] = now_ts
 
     # 3. signals (only fresh ones: stale news is never alerted)
     positions = build_positions(state.stakes, state.markets, state.wallets, cfg, now_ts)
+    others = build_positions(state.outside, state.markets, state.wallets, cfg, now_ts)
     pending = []                                          # (sort_usd, key, text, counter)
-    for p in find_large(positions, cfg, now_ts):
+    for p in find_large(positions, cfg, now_ts, others):
         key = f"large:{p.wallet}:{p.condition_id}:{p.outcome_index}"
         if key not in state.alerted:
             pending.append((p.usd, key, format_large(p, state.wallets, now_ts), "large_alerts"))
-    for c in find_clusters(positions, cfg, now_ts):
+    for c in find_clusters(positions, cfg, now_ts, others):
         key = f"cluster:{c.key}"
         if key in state.alerted:
             continue
@@ -82,7 +83,8 @@ def run_once(cfg: Config, client, notifier, now: datetime | None = None,
     if first_run:
         state.started = now.isoformat()
         notifier.send(f"\U0001F3B2 POLYMARKET \u00b7 Monitor started. Following the top "
-                      f"{summary['wallets']} {cfg.category} traders ({cfg.leaderboard_window} PnL). "
+                      f"{summary['wallets']} {cfg.category} traders ({cfg.leaderboard_window} PnL), "
+                      f"counting buys priced {cfg.min_fill_price:.2f}-{cfg.max_fill_price:.2f}. "
                       f"Baseline loaded from {summary['new_fills']} recent buys; alerts begin "
                       f"with the next run.")
 

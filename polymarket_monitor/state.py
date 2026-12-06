@@ -27,6 +27,9 @@ class State:
         self.cursors: dict[str, int] = dict(d.get("cursors", {}))     # wallet -> last fetch ts
         self.markets: dict[str, dict] = dict(d.get("markets", {}))    # cond -> title/event/outcomes
         self.stakes: dict[str, dict] = dict(d.get("stakes", {}))      # "wallet|cond|oi" -> buckets
+        # buys outside the counted price band: never alerted on, but still used to spot
+        # wallets that hold both sides of a market
+        self.outside: dict[str, dict] = dict(d.get("outside", {}))
         self.seen: dict[str, int] = dict(d.get("seen", {}))           # fill uid -> ts
         self.alerted: dict[str, int] = dict(d.get("alerted", {}))     # alert key -> ts
 
@@ -51,7 +54,8 @@ class State:
         with os.fdopen(fd, "w") as f:
             json.dump({"started": self.started, "wallets": self.wallets,
                        "wallets_refreshed": self.wallets_refreshed, "cursors": self.cursors,
-                       "markets": self.markets, "stakes": self.stakes, "seen": self.seen,
+                       "markets": self.markets, "stakes": self.stakes, "outside": self.outside,
+                       "seen": self.seen,
                        "alerted": self.alerted}, f, separators=(",", ":"), sort_keys=True)
         os.replace(tmp, path)
 
@@ -61,7 +65,9 @@ class State:
         self.wallets_refreshed = now_ts
         self.cursors = {w: c for w, c in self.cursors.items() if w in self.wallets}
 
-    def add_fills(self, fills: list[Fill]) -> int:
+    def add_fills(self, fills: list[Fill], min_price: float = 0.0, max_price: float = 1.0) -> int:
+        """Store new BUY fills. Fills priced outside [min_price, max_price] go to `outside`:
+        they never count toward an alert, but still reveal two-sided wallets."""
         new = 0
         for f in fills:
             if f.side != "BUY" or f.uid in self.seen:
@@ -75,7 +81,8 @@ class State:
                 m["e"] = f.event_slug
             m["o"][str(f.outcome_index)] = f.outcome
             key = f"{f.wallet}|{f.condition_id}|{f.outcome_index}"
-            b = self.stakes.setdefault(key, {}).setdefault(
+            book = self.stakes if min_price <= f.price <= max_price else self.outside
+            b = book.setdefault(key, {}).setdefault(
                 str(f.ts // BUCKET_S * BUCKET_S), [0.0, 0.0, 0, 0])
             b[0] += f.usd
             b[1] += f.size
@@ -88,13 +95,14 @@ class State:
 
     def prune(self, now_ts: int, window_hours: int) -> None:
         cutoff = now_ts - window_hours * 3600
-        for key in list(self.stakes):
-            kept = {b: v for b, v in self.stakes[key].items() if int(b) + BUCKET_S > cutoff}
-            if kept:
-                self.stakes[key] = kept
-            else:
-                del self.stakes[key]
-        live = {k.split("|")[1] for k in self.stakes}
+        for book in (self.stakes, self.outside):
+            for key in list(book):
+                kept = {b: v for b, v in book[key].items() if int(b) + BUCKET_S > cutoff}
+                if kept:
+                    book[key] = kept
+                else:
+                    del book[key]
+        live = {k.split("|")[1] for k in self.stakes} | {k.split("|")[1] for k in self.outside}
         self.markets = {c: m for c, m in self.markets.items() if c in live}
         self.seen = {u: t for u, t in self.seen.items() if t >= now_ts - SEEN_TTL_S}
         self.alerted = {k: v for k, v in self.alerted.items() if v >= now_ts - ALERT_TTL_S}

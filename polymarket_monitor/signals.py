@@ -68,11 +68,14 @@ def build_positions(stakes: dict, markets: dict, wallets: dict, cfg: Config,
     return out
 
 
-def _eligible(positions: Iterable[Position], cfg: Config) -> list[Position]:
+def _eligible(positions: Iterable[Position], cfg: Config,
+              others: Iterable[Position] = ()) -> list[Position]:
+    """`others` are buys outside the counted price band: never eligible themselves, but they
+    still mark a wallet as holding both sides of a market."""
     positions = list(positions)
     # a wallet holding BOTH sides of a market is hedging / market-making, not expressing a view
     sides: dict[tuple, set] = {}
-    for p in positions:
+    for p in [*positions, *others]:
         if p.usd >= cfg.min_wallet_usd:
             sides.setdefault((p.wallet, p.condition_id), set()).add(p.outcome_index)
     two_sided = {k for k, v in sides.items() if len(v) >= 2}
@@ -81,11 +84,12 @@ def _eligible(positions: Iterable[Position], cfg: Config) -> list[Position]:
             if p.avg_price <= cfg.max_price and (p.wallet, p.condition_id) not in two_sided]
 
 
-def find_large(positions: Iterable[Position], cfg: Config, now_ts: int) -> list[Position]:
+def find_large(positions: Iterable[Position], cfg: Config, now_ts: int,
+               others: Iterable[Position] = ()) -> list[Position]:
     """A wallet putting >= large_bet_usd on one pick within one cluster-window, and still fresh."""
     w = cfg.cluster_window_min * 60
     out = []
-    for p in _eligible(positions, cfg):
+    for p in _eligible(positions, cfg, others):
         ev, best, left = p.events, None, 0
         for right in range(len(ev)):
             while ev[right][0] - ev[left][0] > w:
@@ -103,11 +107,12 @@ def find_large(positions: Iterable[Position], cfg: Config, now_ts: int) -> list[
     return sorted(out, key=lambda p: p.usd, reverse=True)
 
 
-def find_clusters(positions: Iterable[Position], cfg: Config, now_ts: int) -> list[Cluster]:
+def find_clusters(positions: Iterable[Position], cfg: Config, now_ts: int,
+                  others: Iterable[Position] = ()) -> list[Cluster]:
     """>= min_wallets distinct top traders on the same pick whose buys all fall inside one
     cluster_window_min window (so a follower can still get a similar price), and whose most
     recent buy is at most max_alert_age_min old."""
-    eligible = _eligible(positions, cfg)
+    eligible = _eligible(positions, cfg, others)
     w = cfg.cluster_window_min * 60
     by_pick: dict[tuple, list[Position]] = {}
     for p in eligible:

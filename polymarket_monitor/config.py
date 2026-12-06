@@ -27,6 +27,8 @@ class Config:
     cluster_min_usd: float = 3_000.0    # combined stake across the cluster
     large_bet_usd: float = 10_000.0     # one wallet, one pick
     max_price: float = 0.95             # ignore ~sure-thing buys (avg price above this)
+    min_fill_price: float = 0.25        # buys below this price (longshots) are not counted
+    max_fill_price: float = 0.85        # buys above this price (heavy favourites) are not counted
     max_pages: int = 6
     # delivery / storage
     telegram_token: str = ""
@@ -41,6 +43,11 @@ class Config:
         window = g("LEADERBOARD_WINDOW", "month").lower()
         if window not in WINDOWS:
             raise SystemExit(f"LEADERBOARD_WINDOW must be one of {WINDOWS}, got {window!r}")
+        min_fill = float(g("MIN_FILL_PRICE", 0.25))
+        max_fill = float(g("MAX_FILL_PRICE", 0.85))
+        if not 0 <= min_fill < max_fill <= 1:
+            raise SystemExit("MIN_FILL_PRICE and MAX_FILL_PRICE must satisfy "
+                             f"0 <= MIN_FILL_PRICE < MAX_FILL_PRICE <= 1, got {min_fill} and {max_fill}")
         return cls(
             category=g("LEADERBOARD_CATEGORY", "sports").lower(),
             leaderboard_window=window,
@@ -54,6 +61,8 @@ class Config:
             cluster_min_usd=float(g("CLUSTER_MIN_USD", 3000)),
             large_bet_usd=float(g("LARGE_BET_USD", 10000)),
             max_price=float(g("MAX_PRICE", 0.95)),
+            min_fill_price=min_fill,
+            max_fill_price=max_fill,
             max_pages=int(g("MAX_PAGES", 6)),
             telegram_token=g("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=g("TELEGRAM_CHAT_ID", ""),

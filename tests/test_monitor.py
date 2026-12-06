@@ -435,3 +435,100 @@ def test_second_alert_on_same_pick_is_labelled_update(tmp_path):
     client.rows["0xd"] = [trade_row("0xd", ts=int(now3.timestamp()) - 60, price=0.5, size=2000)]
     s = run_once(c, client, n, now=now3)
     assert s["cluster_alerts"] == 1 and "UPDATE: now 4 top traders" in n.sent[-1]
+
+
+# ---------- price band: only buys priced MIN_FILL_PRICE..MAX_FILL_PRICE count ----------
+def test_price_band_defaults_and_env():
+    c = Config.from_env({})
+    assert (c.min_fill_price, c.max_fill_price) == (0.25, 0.85)
+    c = Config.from_env({"MIN_FILL_PRICE": "0.3", "MAX_FILL_PRICE": "0.8"})
+    assert (c.min_fill_price, c.max_fill_price) == (0.3, 0.8)
+
+
+@pytest.mark.parametrize("lo,hi", [("0.9", "0.8"), ("-0.1", "0.8"), ("0.2", "1.5"), ("0.5", "0.5")])
+def test_price_band_rejects_bad_values(lo, hi):
+    with pytest.raises(SystemExit):
+        Config.from_env({"MIN_FILL_PRICE": lo, "MAX_FILL_PRICE": hi})
+
+
+def _band_scenario(tmp_path, long_price, fav_price, cluster_price):
+    c, n = cfg(tmp_path), FakeNotifier()
+    client = FakeClient(traders(*WALLETS))
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    client.rows["0xa"] = [trade_row("0xa", cond="0xlong", ts=t2 - 60, price=long_price,
+                                    size=20000 / long_price, tx="l")]                 # $20k
+    client.rows["0xb"] = [trade_row("0xb", cond="0xfav", ts=t2 - 60, price=fav_price,
+                                    size=30000 / fav_price, tx="f")]                  # $30k
+    for w in ("0xb", "0xc", "0xd"):                                                   # $4k each
+        client.rows.setdefault(w, []).append(trade_row(w, cond="0xpick", ts=t2 - 60, price=cluster_price,
+                                        size=4000 / cluster_price, tx="c" + w))
+    return run_once(c, client, n, now=now2)
+
+
+def test_buys_outside_price_band_never_alert(tmp_path):
+    s = _band_scenario(tmp_path, long_price=0.10, fav_price=0.95, cluster_price=0.90)
+    assert s["large_alerts"] == 0 and s["cluster_alerts"] == 0
+
+
+def test_same_buys_inside_price_band_do_alert(tmp_path):
+    s = _band_scenario(tmp_path, long_price=0.40, fav_price=0.60, cluster_price=0.50)
+    assert s["large_alerts"] == 2 and s["cluster_alerts"] == 1
+
+
+def test_buys_on_band_edges_count(tmp_path):
+    c, n = cfg(tmp_path), FakeNotifier()
+    client = FakeClient(traders(*WALLETS))
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    client.rows["0xa"] = [trade_row("0xa", cond="0xlo", ts=t2 - 60, price=0.25, size=60000)]   # $15k at 0.25
+    client.rows["0xb"] = [trade_row("0xb", cond="0xhi", ts=t2 - 60, price=0.85, size=20000)]   # $17k at 0.85
+    s = run_once(c, client, n, now=now2)
+    assert s["large_alerts"] == 2
+
+
+def test_only_in_band_part_of_a_position_counts(tmp_path):
+    c, n = cfg(tmp_path), FakeNotifier()
+    client = FakeClient(traders(*WALLETS))
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    client.rows["0xa"] = [trade_row("0xa", ts=t2 - 120, price=0.50, size=16000, tx="in"),    # $8,000 counts
+                          trade_row("0xa", ts=t2 - 60, price=0.90, size=10000, tx="out")]    # $9,000 doesn't
+    s = run_once(c, client, n, now=now2)
+    assert s["large_alerts"] == 0                    # $8,000 counted < $10,000 threshold
+    client.rows["0xa"].append(trade_row("0xa", ts=t2 + 240, price=0.50, size=6000, tx="in2"))
+    s = run_once(c, client, n, now=now2 + timedelta(minutes=5))
+    assert s["large_alerts"] == 1 and "$11,000" in n.sent[-1]
+
+
+def test_out_of_band_buy_on_other_side_still_marks_wallet_two_sided(tmp_path):
+    c, n = cfg(tmp_path), FakeNotifier()
+    client = FakeClient(traders(*WALLETS))
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    client.rows["0xa"] = [trade_row("0xa", ts=t2 - 60, price=0.50, size=40000, tx="a"),       # $20k Lakers
+                          trade_row("0xa", ts=t2 - 60, oi=1, outcome="Celtics", price=0.92,
+                                    size=10000, tx="b")]                                       # $9.2k Celtics
+    s = run_once(c, client, n, now=now2)
+    assert s["large_alerts"] == 0                    # hedger: its Lakers buy is not a view
+
+
+def test_outside_book_saved_and_pruned(tmp_path):
+    st = State()
+    st.add_fills(fills(trade_row("0xa", price=0.95, size=1000, ts=T - 60)), 0.25, 0.85)
+    assert st.stakes == {} and len(st.outside) == 1
+    path = str(tmp_path / "s.json")
+    st.save(path)
+    again = State.load(path)
+    assert again.outside == st.outside
+    again.prune(T + 2 * 86400, 24)
+    assert again.outside == {} and again.markets == {}
+
+
+def test_old_state_without_outside_book_loads(tmp_path):
+    st = State({"started": "x", "stakes": {}, "markets": {}})
+    assert st.outside == {}

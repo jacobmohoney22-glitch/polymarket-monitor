@@ -39,6 +39,8 @@ jobs:
       CLUSTER_MIN_USD: ${{ vars.CLUSTER_MIN_USD }}
       LARGE_BET_USD: ${{ vars.LARGE_BET_USD }}
       MAX_PRICE: ${{ vars.MAX_PRICE }}
+      MIN_FILL_PRICE: ${{ vars.MIN_FILL_PRICE }}
+      MAX_FILL_PRICE: ${{ vars.MAX_FILL_PRICE }}
     steps:
       - uses: actions/checkout@v4
 
