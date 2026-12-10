@@ -20,7 +20,7 @@ def run_once(cfg: Config, client, notifier, now: datetime | None = None,
     first_run = state.is_new
     summary = {"first_run": first_run, "wallets": 0, "new_fills": 0, "fetch_errors": 0,
                "cluster_alerts": 0, "large_alerts": 0, "alert_messages": 0,
-               "truncated_wallets": 0}
+               "truncated_wallets": 0, "excluded_fills": 0}
 
     # 1. who are we following? (refresh the leaderboard every few hours)
     if not state.wallets or now_ts - state.wallets_refreshed >= cfg.refresh_hours * 3600:
@@ -44,14 +44,19 @@ def run_once(cfg: Config, client, notifier, now: datetime | None = None,
         except requests.RequestException:
             summary["fetch_errors"] += 1
             continue                      # cursor not advanced -> retried next run
-        summary["new_fills"] += state.add_fills(fills, cfg.min_fill_price, cfg.max_fill_price)
+        kept = [f for f in fills if not cfg.excluded(f.event_slug or f.slug)]
+        summary["excluded_fills"] += len(fills) - len(kept)
+        summary["new_fills"] += state.add_fills(kept, cfg.min_fill_price, cfg.max_fill_price)
         if getattr(client, "last_truncated", False):
             summary["truncated_wallets"] += 1
         state.cursors[wallet] = now_ts
 
     # 3. signals (only fresh ones: stale news is never alerted)
-    positions = build_positions(state.stakes, state.markets, state.wallets, cfg, now_ts)
-    others = build_positions(state.outside, state.markets, state.wallets, cfg, now_ts)
+    # (the league check here also covers buys saved before a league was excluded)
+    positions = [p for p in build_positions(state.stakes, state.markets, state.wallets, cfg, now_ts)
+                 if not cfg.excluded(p.event_slug)]
+    others = [p for p in build_positions(state.outside, state.markets, state.wallets, cfg, now_ts)
+              if not cfg.excluded(p.event_slug)]
     pending = []                                          # (sort_usd, key, text, counter)
     for p in find_large(positions, cfg, now_ts, others):
         key = f"large:{p.wallet}:{p.condition_id}:{p.outcome_index}"
@@ -84,7 +89,9 @@ def run_once(cfg: Config, client, notifier, now: datetime | None = None,
         state.started = now.isoformat()
         notifier.send(f"\U0001F3B2 POLYMARKET \u00b7 Monitor started. Following the top "
                       f"{summary['wallets']} {cfg.category} traders ({cfg.leaderboard_window} PnL), "
-                      f"counting buys priced {cfg.min_fill_price:.2f}-{cfg.max_fill_price:.2f}. "
+                      f"counting buys priced {cfg.min_fill_price:.2f}-{cfg.max_fill_price:.2f}"
+                      + (f", skipping {', '.join(cfg.exclude_leagues)}" if cfg.exclude_leagues else "")
+                      + ". "
                       f"Baseline loaded from {summary['new_fills']} recent buys; alerts begin "
                       f"with the next run.")
 

@@ -4,11 +4,28 @@ import os
 from dataclasses import dataclass
 
 WINDOWS = ("day", "week", "month", "all")
+# Esports leagues, by the first part of the Polymarket event link (polymarket.com/event/cs2-...)
+ESPORTS = ("cs2", "lol", "dota2", "val", "r6siege", "ow", "mlbb", "hok", "cod", "sc2")
 
 
 def _get(env, key, default):
     value = env.get(key)
     return default if value is None or str(value).strip() == "" else str(value).strip()
+
+
+def league_of(event_slug: str) -> str:
+    return (event_slug or "").split("-", 1)[0].lower()
+
+
+def parse_leagues(text: str) -> tuple:
+    """Comma list of league codes. 'esports' stands for the whole esports list; 'none' excludes nothing."""
+    out: list[str] = []
+    for part in str(text).lower().replace(" ", "").split(","):
+        if part == "esports":
+            out.extend(ESPORTS)
+        elif part and part != "none":
+            out.append(part)
+    return tuple(dict.fromkeys(out))
 
 
 @dataclass(frozen=True)
@@ -30,6 +47,7 @@ class Config:
     min_fill_price: float = 0.25        # buys below this price (longshots) are not counted
     max_fill_price: float = 0.85        # buys above this price (heavy favourites) are not counted
     max_pages: int = 6
+    exclude_leagues: tuple = ESPORTS     # markets in these leagues are ignored completely
     # delivery / storage
     telegram_token: str = ""
     telegram_chat_id: str = ""
@@ -64,11 +82,15 @@ class Config:
             min_fill_price=min_fill,
             max_fill_price=max_fill,
             max_pages=int(g("MAX_PAGES", 6)),
+            exclude_leagues=parse_leagues(g("EXCLUDE_LEAGUES", "esports")),
             telegram_token=g("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=g("TELEGRAM_CHAT_ID", ""),
             state_path=g("STATE_PATH", "state/state.json"),
             contact=g("CONTACT", ""),
         )
+
+    def excluded(self, event_slug: str) -> bool:
+        return league_of(event_slug) in self.exclude_leagues
 
     @property
     def user_agent(self) -> str:

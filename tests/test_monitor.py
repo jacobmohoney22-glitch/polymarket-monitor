@@ -532,3 +532,53 @@ def test_outside_book_saved_and_pruned(tmp_path):
 def test_old_state_without_outside_book_loads(tmp_path):
     st = State({"started": "x", "stakes": {}, "markets": {}})
     assert st.outside == {}
+
+
+# ---------- league exclusion (esports off by default) ----------
+from polymarket_monitor.config import ESPORTS, league_of, parse_leagues  # noqa: E402
+
+
+def test_league_parsing():
+    assert league_of("cs2-navi-faze-2026-12-08") == "cs2" and league_of("") == ""
+    assert parse_leagues("esports") == ESPORTS and parse_leagues("none") == ()
+    assert parse_leagues("esports, UFC,cs2") == ESPORTS + ("ufc",)
+    assert Config.from_env({}).exclude_leagues == ESPORTS
+    assert Config.from_env({"EXCLUDE_LEAGUES": "none"}).exclude_leagues == ()
+    c = Config()
+    assert c.excluded("lol-t1-geng-2026-12-08") and c.excluded("dota2-x-y") and not c.excluded("nba-lal-bos-2026-12-08")
+    assert not c.excluded("lec-ame-aus-2026-08-13")          # a soccer league, not League of Legends
+
+
+def test_esports_large_bet_is_not_alerted(tmp_path):
+    c, n = cfg(tmp_path), FakeNotifier()
+    client = FakeClient(traders(*WALLETS))
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    client.rows["0xa"] = [trade_row("0xa", cond="0xcs", ts=t2 - 60, price=0.4, size=50000,
+                                    event_slug="cs2-navi-faze-2026-11-10")]
+    client.rows["0xb"] = [trade_row("0xb", cond="0xnba", ts=t2 - 60, price=0.4, size=50000,
+                                    event_slug="nba-lal-bos-2026-11-10")]
+    s = run_once(c, client, n, now=now2)
+    assert s["large_alerts"] == 1 and s["excluded_fills"] == 1
+    assert "Lakers" in n.sent[-1] and "cs2-" not in n.sent[-1]
+
+
+def test_esports_cluster_and_saved_buys_are_skipped(tmp_path):
+    c, n = cfg(tmp_path, exclude_leagues=()), FakeNotifier()       # esports allowed at first
+    client = FakeClient(traders(*WALLETS))
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    for w in ("0xa", "0xb"):
+        client.rows[w] = [trade_row(w, ts=t2 - 120, price=0.5, size=2000, event_slug="val-sen-fnc-2026-11-10")]
+    run_once(c, client, n, now=now2)                                 # 2 buys saved, no alert yet
+    c2 = cfg(tmp_path)                                               # now esports are excluded
+    now3 = now2 + timedelta(minutes=5)
+    client.rows["0xc"] = [trade_row("0xc", ts=int(now3.timestamp()) - 60, price=0.5, size=2000,
+                                    event_slug="val-sen-fnc-2026-11-10")]
+    s = run_once(c2, client, n, now=now3)
+    assert s["cluster_alerts"] == 0 and s["excluded_fills"] >= 1     # saved buys don't count either
+    c3 = cfg(tmp_path, exclude_leagues=())
+    s = run_once(c3, client, n, now=now3 + timedelta(minutes=1))
+    assert s["cluster_alerts"] == 1                                  # control: same buys alert when allowed

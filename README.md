@@ -46,6 +46,7 @@ The first run only builds a baseline and sends "Monitor started".
 | `MAX_PRICE` | 0.95 | Ignore picks bought above this average price |
 | `MIN_FILL_PRICE` | 0.25 | Buys priced below this (longshots) are not counted toward any alert |
 | `MAX_FILL_PRICE` | 0.85 | Buys priced above this (heavy favourites) are not counted toward any alert |
+| `EXCLUDE_LEAGUES` | esports | Leagues to ignore completely, as a comma list of the first part of the event link (`polymarket.com/event/cs2-...` is `cs2`). `esports` = cs2, lol, dota2, val, r6siege, ow, mlbb, hok, cod, sc2. Add more, e.g. `esports,ufc`, or `none` to turn it off |
 
 Buys outside the `MIN_FILL_PRICE`-`MAX_FILL_PRICE` band are still remembered for one thing: a wallet
 that buys one side inside the band and the other side outside it is still recognised as holding
