@@ -46,7 +46,13 @@ The first run only builds a baseline and sends "Monitor started".
 | `MAX_PRICE` | 0.95 | Ignore picks bought above this average price |
 | `MIN_FILL_PRICE` | 0.25 | Buys priced below this (longshots) are not counted toward any alert |
 | `MAX_FILL_PRICE` | 0.85 | Buys priced above this (heavy favourites) are not counted toward any alert |
-| `EXCLUDE_LEAGUES` | esports | Leagues to ignore completely, as a comma list of the first part of the event link (`polymarket.com/event/cs2-...` is `cs2`). `esports` = cs2, lol, dota2, val, r6siege, ow, mlbb, hok, cod, sc2. Add more, e.g. `esports,ufc`, or `none` to turn it off |
+| `EXCLUDE_LEAGUES` | esports,soccer,tennis | Sports/leagues to ignore completely, as a comma list. `esports`, `soccer` and `tennis` stand for whole lists of league codes (the first part of the event link, e.g. `polymarket.com/event/epl-...` is `epl`); those three also drop any event Polymarket tags as that sport, which catches league codes missing from the lists. Add codes, e.g. `esports,soccer,tennis,ufc`, or `none` to turn it off |
+| `TIMEZONE` | America/Chicago | Time zone for the game time shown in each alert |
+
+**Alert styles.** A consensus alert where no top trader is on the other side gets a star. When it is
+also a moneyline it is a **⭐⭐⭐ TOP PICK**, sent first and in its own message so it gets its own
+notification (in the Nov 10-Dec 15 review this was the best-performing alert type). Every alert shows
+the game's start time, or that the game is in progress.
 
 Buys outside the `MIN_FILL_PRICE`-`MAX_FILL_PRICE` band are still remembered for one thing: a wallet
 that buys one side inside the band and the other side outside it is still recognised as holding

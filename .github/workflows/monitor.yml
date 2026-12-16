@@ -42,6 +42,7 @@ jobs:
       MIN_FILL_PRICE: ${{ vars.MIN_FILL_PRICE }}
       MAX_FILL_PRICE: ${{ vars.MAX_FILL_PRICE }}
       EXCLUDE_LEAGUES: ${{ vars.EXCLUDE_LEAGUES }}
+      TIMEZONE: ${{ vars.TIMEZONE }}
     steps:
       - uses: actions/checkout@v4
 

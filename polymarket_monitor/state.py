@@ -9,6 +9,7 @@ from .api import Fill, Trader
 BUCKET_S = 900              # stakes are summed into 15-minute buckets (keeps state small)
 SEEN_TTL_S = 6 * 3600       # remember fill ids this long, to de-duplicate re-reads
 ALERT_TTL_S = 3 * 86400
+EVENT_TTL_S = 12 * 3600     # re-read an event's game time / tags after this long
 
 
 class State:
@@ -32,6 +33,7 @@ class State:
         self.outside: dict[str, dict] = dict(d.get("outside", {}))
         self.seen: dict[str, int] = dict(d.get("seen", {}))           # fill uid -> ts
         self.alerted: dict[str, int] = dict(d.get("alerted", {}))     # alert key -> ts
+        self.events: dict[str, dict] = dict(d.get("events", {}))      # event slug -> game info
 
     @property
     def is_new(self) -> bool:
@@ -55,7 +57,7 @@ class State:
             json.dump({"started": self.started, "wallets": self.wallets,
                        "wallets_refreshed": self.wallets_refreshed, "cursors": self.cursors,
                        "markets": self.markets, "stakes": self.stakes, "outside": self.outside,
-                       "seen": self.seen,
+                       "seen": self.seen, "events": self.events,
                        "alerted": self.alerted}, f, separators=(",", ":"), sort_keys=True)
         os.replace(tmp, path)
 
@@ -106,3 +108,5 @@ class State:
         self.markets = {c: m for c, m in self.markets.items() if c in live}
         self.seen = {u: t for u, t in self.seen.items() if t >= now_ts - SEEN_TTL_S}
         self.alerted = {k: v for k, v in self.alerted.items() if v >= now_ts - ALERT_TTL_S}
+        self.events = {k: v for k, v in self.events.items()
+                       if v.get("fetched", 0) >= now_ts - EVENT_TTL_S}

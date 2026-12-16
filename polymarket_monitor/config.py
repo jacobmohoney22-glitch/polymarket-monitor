@@ -6,6 +6,17 @@ from dataclasses import dataclass
 WINDOWS = ("day", "week", "month", "all")
 # Esports leagues, by the first part of the Polymarket event link (polymarket.com/event/cs2-...)
 ESPORTS = ("cs2", "lol", "dota2", "val", "r6siege", "ow", "mlbb", "hok", "cod", "sc2")
+TENNIS = ("atp", "wta", "itf", "tennis", "challenger")
+SOCCER = ("epl", "ucl", "uel", "uecl", "unl", "lal", "sea", "fl1", "bun", "bl2", "mls", "col", "col1",
+          "ere", "por", "mex", "tur", "itsb", "bra", "bra2", "elc", "el1", "uwcl", "spl", "cdr", "jap",
+          "es2", "bel1", "chi1", "fif", "dfb", "uae1", "arg", "afcq", "swe", "acle", "bol1", "aze1",
+          "sco", "aus", "kor", "nor", "den", "aut", "sui", "gre", "rus", "ukr", "cze", "pol", "rou",
+          "cro", "srb", "chn", "sau", "qat", "egy", "mar", "per", "ecu", "uru", "par", "ven", "usl",
+          "conc", "copa", "wcq", "afcon", "fa", "efl", "fr2", "it2", "ligamx", "soccer")
+# groups that can be named in EXCLUDE_LEAGUES; each also blocks events Polymarket tags that way,
+# which catches league codes missing from the lists above
+GROUPS = {"esports": ESPORTS, "soccer": SOCCER, "tennis": TENNIS}
+DEFAULT_EXCLUDE = "esports,soccer,tennis"
 
 
 def _get(env, key, default):
@@ -18,11 +29,12 @@ def league_of(event_slug: str) -> str:
 
 
 def parse_leagues(text: str) -> tuple:
-    """Comma list of league codes. 'esports' stands for the whole esports list; 'none' excludes nothing."""
+    """Comma list of league codes. 'esports', 'soccer' and 'tennis' stand for whole lists;
+    'none' excludes nothing."""
     out: list[str] = []
     for part in str(text).lower().replace(" ", "").split(","):
-        if part == "esports":
-            out.extend(ESPORTS)
+        if part in GROUPS:
+            out.extend(GROUPS[part])
         elif part and part != "none":
             out.append(part)
     return tuple(dict.fromkeys(out))
@@ -47,7 +59,9 @@ class Config:
     min_fill_price: float = 0.25        # buys below this price (longshots) are not counted
     max_fill_price: float = 0.85        # buys above this price (heavy favourites) are not counted
     max_pages: int = 6
-    exclude_leagues: tuple = ESPORTS     # markets in these leagues are ignored completely
+    exclude_leagues: tuple = ESPORTS + SOCCER + TENNIS   # markets in these leagues are ignored
+    exclude_tags: tuple = tuple(GROUPS)  # ...and events Polymarket tags as one of these sports
+    timezone: str = "America/Chicago"   # for the game time shown in alerts
     # delivery / storage
     telegram_token: str = ""
     telegram_chat_id: str = ""
@@ -82,7 +96,10 @@ class Config:
             min_fill_price=min_fill,
             max_fill_price=max_fill,
             max_pages=int(g("MAX_PAGES", 6)),
-            exclude_leagues=parse_leagues(g("EXCLUDE_LEAGUES", "esports")),
+            exclude_leagues=parse_leagues(g("EXCLUDE_LEAGUES", DEFAULT_EXCLUDE)),
+            exclude_tags=tuple(k for k in GROUPS
+                               if k in str(g("EXCLUDE_LEAGUES", DEFAULT_EXCLUDE)).lower().replace(" ", "").split(",")),
+            timezone=g("TIMEZONE", "America/Chicago"),
             telegram_token=g("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=g("TELEGRAM_CHAT_ID", ""),
             state_path=g("STATE_PATH", "state/state.json"),
@@ -91,6 +108,9 @@ class Config:
 
     def excluded(self, event_slug: str) -> bool:
         return league_of(event_slug) in self.exclude_leagues
+
+    def excluded_tags(self, tags) -> bool:
+        return bool(set(t.lower() for t in tags or ()) & set(self.exclude_tags))
 
     @property
     def user_agent(self) -> str:

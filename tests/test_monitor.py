@@ -535,14 +535,16 @@ def test_old_state_without_outside_book_loads(tmp_path):
 
 
 # ---------- league exclusion (esports off by default) ----------
-from polymarket_monitor.config import ESPORTS, league_of, parse_leagues  # noqa: E402
+from polymarket_monitor.config import ESPORTS, SOCCER, TENNIS, league_of, parse_leagues  # noqa: E402
 
 
 def test_league_parsing():
     assert league_of("cs2-navi-faze-2026-12-08") == "cs2" and league_of("") == ""
     assert parse_leagues("esports") == ESPORTS and parse_leagues("none") == ()
     assert parse_leagues("esports, UFC,cs2") == ESPORTS + ("ufc",)
-    assert Config.from_env({}).exclude_leagues == ESPORTS
+    assert Config.from_env({}).exclude_leagues == ESPORTS + SOCCER + TENNIS
+    assert Config.from_env({}).exclude_tags == ("esports", "soccer", "tennis")
+    assert Config.from_env({"EXCLUDE_LEAGUES": "esports"}).exclude_tags == ("esports",)
     assert Config.from_env({"EXCLUDE_LEAGUES": "none"}).exclude_leagues == ()
     c = Config()
     assert c.excluded("lol-t1-geng-2026-12-08") and c.excluded("dota2-x-y") and not c.excluded("nba-lal-bos-2026-12-08")
@@ -582,3 +584,128 @@ def test_esports_cluster_and_saved_buys_are_skipped(tmp_path):
     c3 = cfg(tmp_path, exclude_leagues=())
     s = run_once(c3, client, n, now=now3 + timedelta(minutes=1))
     assert s["cluster_alerts"] == 1                                  # control: same buys alert when allowed
+
+
+# ---------- soccer / tennis off, game time, TOP PICK ----------
+from polymarket_monitor.notify import game_line  # noqa: E402
+
+
+def test_soccer_and_tennis_excluded_by_default():
+    c = Config()
+    for slug in ("epl-ars-che-2026-12-13", "ucl-rma-bay-2026-12-10", "atp-zarate-kicker-2026-12-04",
+                 "wta-x-y-2026-12-04", "lal-bar-rma-2026-12-13"):
+        assert c.excluded(slug), slug
+    for slug in ("nba-was-nyk-2026-12-06", "nfl-kc-buf-2026-12-14", "nhl-x-y", "cfb-a-b", "cbb-a-b", "ufc-a-b"):
+        assert not c.excluded(slug), slug
+    assert c.excluded_tags(["sports", "Soccer"]) and not c.excluded_tags(["sports", "nba", "basketball"])
+
+
+def test_parse_event():
+    from polymarket_monitor.api import parse_event
+    info = parse_event([{"startTime": "2026-12-06T23:00:00Z",
+                         "tags": [{"slug": "nba"}, {"slug": "basketball"}],
+                         "markets": [{"conditionId": "0xc", "gameStartTime": "2026-12-06 23:30:00+00",
+                                      "sportsMarketType": "moneyline"}]}])
+    assert info["tags"] == ["nba", "basketball"]
+    assert info["markets"]["0xc"] == {"start": int(datetime(2026, 12, 6, 23, 30, tzinfo=timezone.utc).timestamp()),
+                                      "type": "moneyline"}
+    assert parse_event([]) is None and parse_event({"error": "x"}) is None
+
+
+def test_game_line():
+    now = int(datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc).timestamp())    # 2:00 PM CST
+    assert game_line(None, now) == "\U0001F552 Game time: not listed"
+    s = game_line(now + 2 * 3600 + 15 * 60, now)
+    assert "4:15 PM CST today" in s and "starts in 2h 15m" in s
+    s = game_line(now - 40 * 60, now)
+    assert "1:20 PM CST today" in s and "in progress" in s and "started 40m ago" in s
+    assert "tomorrow" in game_line(now + 12 * 3600, now)
+
+
+class GameClient(FakeClient):
+    def __init__(self, *a, info=None, **kw):
+        super().__init__(*a, **kw)
+        self.info, self.event_calls = info or {}, []
+
+    def event_info(self, slug):
+        self.event_calls.append(slug)
+        return self.info.get(slug)
+
+
+def _info(cond, mtype, start, tags=("sports", "nba", "basketball")):
+    return {"start": start, "tags": list(tags), "markets": {cond: {"start": start, "type": mtype}}}
+
+
+def _cluster_run(tmp_path, info, opposing=False, slug="nba-lal-bos-2026-11-10", cond="0xcond1"):
+    c, n = cfg(tmp_path), FakeNotifier()
+    client = GameClient(traders(*WALLETS), info=info)
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    for w in ("0xa", "0xb", "0xc"):
+        client.rows[w] = [trade_row(w, cond=cond, ts=t2 - 120, price=0.5, size=2000, event_slug=slug)]
+    if opposing:
+        client.rows["0xd"] = [trade_row("0xd", cond=cond, oi=1, outcome="Celtics", ts=t2 - 120,
+                                        price=0.5, size=2000, event_slug=slug)]
+    s = run_once(c, client, n, now=now2)
+    return s, n, client
+
+
+def test_top_pick_for_moneyline_consensus_with_nobody_opposite(tmp_path):
+    start = T + 3 * 3600
+    s, n, client = _cluster_run(tmp_path, {"nba-lal-bos-2026-11-10": _info("0xcond1", "moneyline", start)})
+    assert s["cluster_alerts"] == 1 and s["top_picks"] == 1
+    msg = n.sent[-1]
+    assert "TOP PICK" in msg and "nobody on the other side" in msg and "Other side: no top trader" in msg
+    assert "Game time:" in msg and "starts in" in msg and "(Moneyline)" in msg
+
+
+def test_spread_with_nobody_opposite_is_marked_but_not_top(tmp_path):
+    s, n, _ = _cluster_run(tmp_path, {"nba-lal-bos-2026-11-10": _info("0xcond1", "spreads", T - 1800)})
+    assert s["cluster_alerts"] == 1 and s["top_picks"] == 0
+    msg = n.sent[-1]
+    assert "TOP PICK" not in msg and "nobody on the other side" in msg and "in progress" in msg
+
+
+def test_consensus_with_money_opposite_is_plain(tmp_path):
+    s, n, _ = _cluster_run(tmp_path, {"nba-lal-bos-2026-11-10": _info("0xcond1", "moneyline", T)},
+                           opposing=True)
+    msg = [m for m in n.sent if "top traders" in m][-1]
+    assert s["top_picks"] == 0 and "TOP PICK" not in msg and "Other side: 1 top trader" in msg
+
+
+def test_tagged_soccer_event_is_dropped_even_with_unknown_code(tmp_path):
+    slug = "zzz-foo-bar-2026-11-10"                                  # code not in any list
+    s, n, _ = _cluster_run(tmp_path, {slug: _info("0xcond1", "moneyline", T, ("sports", "soccer"))},
+                           slug=slug)
+    assert s["cluster_alerts"] == 0 and s["excluded_alerts"] == 1
+
+
+def test_game_lookup_failure_still_alerts(tmp_path):
+    s, n, _ = _cluster_run(tmp_path, {})                             # lookup returns nothing
+    assert s["cluster_alerts"] == 1 and "Game time: not listed" in n.sent[-1]
+
+
+def test_top_pick_is_sent_alone_and_first(tmp_path):
+    c, n = cfg(tmp_path), FakeNotifier()
+    start = T + 3600
+    info = {"nba-a-b-2026-11-10": _info("0xtop", "moneyline", start),
+            "nba-c-d-2026-11-10": _info("0xplain", "moneyline", start)}
+    client = GameClient(traders(*WALLETS), info=info)
+    run_once(c, client, n, now=NOW)
+    now2 = NOW + timedelta(minutes=10)
+    t2 = int(now2.timestamp())
+    for w in ("0xa", "0xb", "0xc"):
+        client.rows[w] = [trade_row(w, cond="0xtop", ts=t2 - 120, price=0.5, size=2000, event_slug="nba-a-b-2026-11-10"),
+                          trade_row(w, cond="0xplain", ts=t2 - 120, price=0.5, size=9000, event_slug="nba-c-d-2026-11-10")]
+    client.rows["0xd"] = [trade_row("0xd", cond="0xplain", oi=1, outcome="Celtics", ts=t2 - 120, price=0.5,
+                                    size=2000, event_slug="nba-c-d-2026-11-10")]
+    before = len(n.sent)
+    s = run_once(c, client, n, now=now2)
+    new = n.sent[before:]
+    assert s["top_picks"] == 1 and len(new) == 2
+    assert "TOP PICK" in new[0] and "- - -" not in new[0] and "TOP PICK" not in new[1]
+    # game info is cached: a second run makes no new lookups
+    calls = len(client.event_calls)
+    run_once(c, client, n, now=now2 + timedelta(minutes=5))
+    assert len(client.event_calls) == calls
